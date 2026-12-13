@@ -35,6 +35,12 @@ export interface Screen {
   /** Screen Id obtained from YouTube */
   id?: string;
 
+  /**
+   * Secret YouTube issues with the screen Id. Sent with lounge requests; without it,
+   * YouTube Music ignores the screen's playback state (since December 2026).
+   */
+  secret?: string;
+
   /** Screen name */
   name: string;
 
@@ -56,6 +62,7 @@ export interface SessionOptions {
 export interface MDXContext {
   deviceId?: string;
   screenId?: string;
+  screenIdSecret?: string;
 }
 
 type SessionStatus = ValueOf<typeof STATUSES> | 'refreshing';
@@ -151,8 +158,10 @@ export default class Session extends EventEmitter {
       if (storedMdxContext) {
         this.#bindParams.updateWithMdxContext(storedMdxContext);
       }
-      if (storedMdxContext?.screenId) {
-        this.#screen.id = storedMdxContext.screenId;
+      // A screen Id stored without a secret (by an earlier version) is not used:
+      // a fresh one, with a secret, is generated instead.
+      if (storedMdxContext?.screenId && storedMdxContext.screenIdSecret) {
+        this.#setScreenId(storedMdxContext.screenId, storedMdxContext.screenIdSecret);
         isScreenIdFromDataStore = true;
       }
     }
@@ -167,7 +176,8 @@ export default class Session extends EventEmitter {
     try {
       this.#ofs = 0;
       if (!this.#screen.id) {
-        this.#screen.id = await this.#generateScreenId();
+        const { screenId, screenIdSecret } = await this.#generateScreenId();
+        this.#setScreenId(screenId, screenIdSecret);
       }
 
       let loungeToken;
@@ -182,7 +192,8 @@ export default class Session extends EventEmitter {
         // We generate a fresh screenId and try refetching lounge token.
         this.#logger.error(`[yt-cast-receiver] (${this.#client.name}) Failed to obtain lounge token with screen Id from stored MDX context (${this.#screen.id}):`,
           error, 'Going to generate fresh screen Id and try again...');
-        this.#screen.id = await this.#generateScreenId();
+        const { screenId, screenIdSecret } = await this.#generateScreenId();
+        this.#setScreenId(screenId, screenIdSecret);
         loungeToken = await this.#getLoungeToken();
       }
 
@@ -392,8 +403,23 @@ export default class Session extends EventEmitter {
     }
   }
 
-  async #generateScreenId(): Promise<string> {
-    const url = URLS.GENERATE_SCREEN_ID;
+  #setScreenId(screenId: string, secret?: string) {
+    this.#screen.id = screenId;
+    this.#screen.secret = secret;
+    this.#bindParams.screenIdSecret = secret;
+  }
+
+  #screenIdSecretParams(): Record<string, string> {
+    return this.#screen.secret ? {
+      screenIdSecret: this.#screen.secret,
+      enforce_screen_id_secret_validation: 'true'
+    } : {};
+  }
+
+  async #generateScreenId(): Promise<{ screenId: string; screenIdSecret?: string; }> {
+    // With `enable_screen_id_secret_generation`, YouTube returns JSON with
+    // `screenId` and `screenIdSecret` (as requested by YouTube's own TV client).
+    const url = `${URLS.GENERATE_SCREEN_ID}?enable_screen_id_secret_generation=true`;
 
     let response;
     try {
@@ -403,9 +429,18 @@ export default class Session extends EventEmitter {
       throw new ConnectionError(`(${this.#client.name}) Connection error in generating screen Id`, url, error);
     }
     try {
-      const screenId = await response.text();
-      this.#logger.debug(`[yt-cast-receiver] (${this.#client.name}) Obtained screen ID: ${screenId}`);
-      return screenId;
+      const text = (await response.text()).trim();
+      if (!text.startsWith('{')) {
+        // Plain screen Id, without secret
+        this.#logger.debug(`[yt-cast-receiver] (${this.#client.name}) Obtained screen ID (without secret): ${text}`);
+        return { screenId: text };
+      }
+      const { screenId, screenIdSecret } = JSON.parse(text);
+      if (!screenId) {
+        throw Error(`Unexpected response: ${text}`);
+      }
+      this.#logger.debug(`[yt-cast-receiver] (${this.#client.name}) Obtained screen ID: ${screenId}${screenIdSecret ? ' (with secret)' : ''}`);
+      return { screenId, screenIdSecret };
     }
     catch (error) {
       throw new DataError(`(${this.#client.name}) Screen Id data error`, error);
@@ -477,7 +512,8 @@ export default class Session extends EventEmitter {
       'pairing_code': code,
       'screen_id': this.#screen.id,
       'screen_name': this.#screen.name,
-      'device_id': this.#bindParams.id
+      'device_id': this.#bindParams.id,
+      ...this.#screenIdSecretParams()
     });
 
     const url = URLS.REGISTER_PAIRING_CODE;
@@ -635,7 +671,8 @@ export default class Session extends EventEmitter {
   get #mdxContext(): MDXContext {
     return {
       deviceId: this.#bindParams.id,
-      screenId: this.#screen.id
+      screenId: this.#screen.id,
+      screenIdSecret: this.#screen.secret
     };
   }
 
