@@ -70,6 +70,8 @@ export default class BindParams {
   cst: string;
   mdxVersion: number;
   loungeIdToken?: string;
+  /** Secret issued with the screen Id; sent with every request if set. */
+  screenIdSecret?: string;
   VER: number;
   v: number;
   deviceInfo: DeviceInfo;
@@ -189,7 +191,11 @@ export default class BindParams {
       VER: this.VER,
       v: this.v,
       zx: this.#generateZX(),
-      t: this.t
+      t: this.t,
+      ...(this.screenIdSecret ? {
+        screenIdSecret: this.screenIdSecret,
+        enforce_screen_id_secret_validation: 'true'
+      } : {})
     };
 
     let params;
