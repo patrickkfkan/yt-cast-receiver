@@ -34,6 +34,9 @@ export interface Screen {
   /** Screen Id obtained from YouTube */
   id?: string;
 
+  /** Screen Id secret obtained from YouTube */
+  secret?: string;
+
   /** Screen name */
   name: string;
 
@@ -55,6 +58,7 @@ export interface SessionOptions {
 export interface MDXContext {
   deviceId?: string;
   screenId?: string;
+  screenIdSecret?: string;
 }
 
 type SessionStatus = ValueOf<typeof STATUSES> | 'refreshing';
@@ -150,8 +154,9 @@ export default class Session extends EventEmitter {
       if (storedMdxContext) {
         this.#bindParams.updateWithMdxContext(storedMdxContext);
       }
-      if (storedMdxContext?.screenId) {
+      if (storedMdxContext?.screenId && storedMdxContext?.screenIdSecret) {
         this.#screen.id = storedMdxContext.screenId;
+        this.#screen.secret = storedMdxContext.screenIdSecret;
         isScreenIdFromDataStore = true;
       }
     }
@@ -165,8 +170,11 @@ export default class Session extends EventEmitter {
     let error;
     try {
       this.#ofs = 0;
-      if (!this.#screen.id) {
-        this.#screen.id = await this.#generateScreenId();
+      if (!this.#screen.id || !this.#screen.secret) {
+        const generated = await this.#generateScreenId();
+        this.#screen.id = generated.screenId;
+        this.#screen.secret = generated.screenIdSecret;
+        this.#bindParams.updateWithMdxContext(generated);
       }
 
       let loungeToken;
@@ -181,7 +189,10 @@ export default class Session extends EventEmitter {
         // We generate a fresh screenId and try refetching lounge token.
         this.#logger.error(`[yt-cast-receiver] (${this.#client.name}) Failed to obtain lounge token with screen Id from stored MDX context (${this.#screen.id}):`,
           error, 'Going to generate fresh screen Id and try again...');
-        this.#screen.id = await this.#generateScreenId();
+        const generated = await this.#generateScreenId();
+        this.#screen.id = generated.screenId;
+        this.#screen.secret = generated.screenIdSecret;
+        this.#bindParams.updateWithMdxContext(generated);
         loungeToken = await this.#getLoungeToken();
       }
 
@@ -395,7 +406,7 @@ export default class Session extends EventEmitter {
     }
   }
 
-  async #generateScreenId(): Promise<string> {
+  async #generateScreenId(): Promise<{ screenId: string; screenIdSecret?: string }> {
     const url = URLS.GENERATE_SCREEN_ID;
 
     let response;
@@ -406,9 +417,21 @@ export default class Session extends EventEmitter {
       throw new ConnectionError(`(${this.#client.name}) Connection error in generating screen Id`, url, error);
     }
     try {
-      const screenId = await response.text();
+      const raw = await response.text();
+      let screenId = raw;
+      let screenIdSecret: string | undefined;
+      try {
+        const parsed = JSON.parse(raw) as { screenId?: unknown; screenIdSecret?: unknown };
+        if (parsed && typeof parsed.screenId === 'string') {
+          screenId = parsed.screenId;
+          screenIdSecret = typeof parsed.screenIdSecret === 'string' ? parsed.screenIdSecret : undefined;
+        }
+      }
+      catch {
+        // Fallback for plain-text screenId responses
+      }
       this.#logger.debug(`[yt-cast-receiver] (${this.#client.name}) Obtained screen ID: ${screenId}`);
-      return screenId;
+      return { screenId, screenIdSecret };
     }
     catch (error) {
       throw new DataError(`(${this.#client.name}) Screen Id data error`, error);
@@ -480,7 +503,11 @@ export default class Session extends EventEmitter {
       'pairing_code': code,
       'screen_id': this.#screen.id,
       'screen_name': this.#screen.name,
-      'device_id': this.#bindParams.id
+      'device_id': this.#bindParams.id,
+      ...(this.#screen.secret ? {
+        'screenIdSecret': this.#screen.secret,
+        'screenId': this.#screen.id
+      } : {})
     });
 
     const url = URLS.REGISTER_PAIRING_CODE;
@@ -638,7 +665,8 @@ export default class Session extends EventEmitter {
   get #mdxContext(): MDXContext {
     return {
       deviceId: this.#bindParams.id,
-      screenId: this.#screen.id
+      screenId: this.#screen.id,
+      screenIdSecret: this.#screen.secret
     };
   }
 

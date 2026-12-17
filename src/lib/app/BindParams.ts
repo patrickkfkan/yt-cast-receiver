@@ -70,6 +70,8 @@ export default class BindParams {
   cst: string;
   mdxVersion: number;
   loungeIdToken?: string;
+  screenId?: string;
+  screenIdSecret?: string;
   VER: number;
   v: number;
   deviceInfo: DeviceInfo;
@@ -117,6 +119,12 @@ export default class BindParams {
   updateWithMdxContext(context: MDXContext) {
     if (context.deviceId) {
       this.id = context.deviceId;
+    }
+    if (context.screenId) {
+      this.screenId = context.screenId;
+    }
+    if (context.screenIdSecret) {
+      this.screenIdSecret = context.screenIdSecret;
     }
   }
 
@@ -186,6 +194,8 @@ export default class BindParams {
       cst: this.cst,
       mdxVersion: this.mdxVersion,
       loungeIdToken: this.loungeIdToken,
+      ...(this.screenIdSecret ? { screenIdSecret: this.screenIdSecret } : {}),
+      ...(this.screenId ? { screenId: this.screenId } : {}),
       VER: this.VER,
       v: this.v,
       zx: this.#generateZX(),
