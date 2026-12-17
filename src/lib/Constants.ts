@@ -8,7 +8,7 @@ const YOUTUBE_BASE_URL = 'https://www.youtube.com';
  */
 export const URLS = {
   YOUTUBE_BASE: YOUTUBE_BASE_URL,
-  GENERATE_SCREEN_ID: `${YOUTUBE_BASE_URL}/api/lounge/pairing/generate_screen_id`,
+  GENERATE_SCREEN_ID: `${YOUTUBE_BASE_URL}/api/lounge/pairing/generate_screen_id?enable_screen_id_secret_generation=true`,
   GET_LOUNGE_TOKEN_BATCH: `${YOUTUBE_BASE_URL}/api/lounge/pairing/get_lounge_token_batch`,
   REGISTER_PAIRING_CODE: `${YOUTUBE_BASE_URL}/api/lounge/pairing/register_pairing_code`,
   GET_PAIRING_CODE: `${YOUTUBE_BASE_URL}/api/lounge/pairing/get_pairing_code?ctx=pair`,

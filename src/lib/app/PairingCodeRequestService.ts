@@ -100,7 +100,11 @@ export default class PairingCodeRequestService extends EventEmitter {
       'lounge_token': this.#bindParams.loungeIdToken,
       'screen_id': this.#screen.id,
       'screen_name': this.#screen.name,
-      'device_id': this.#bindParams.id
+      'device_id': this.#bindParams.id,
+      ...(this.#screen.secret ? {
+        'screenIdSecret': this.#screen.secret,
+        'screenId': this.#screen.id
+      } : {})
     });
 
     const url = URLS.GET_PAIRING_CODE;
