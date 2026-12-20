@@ -37,7 +37,9 @@ export default class DefaultPlaylistRequestHandler extends PlaylistRequestHandle
 
   async #init() {
     if (!this.#innertube) {
-      this.#innertube = await Innertube.create();
+      // No player script: this handler never deciphers stream URLs.
+      // Fetching and analysing the script costs about 5 s of CPU and 400 MB of memory on Node 14.
+      this.#innertube = await Innertube.create({ retrieve_player: false });
       this.#innertubeInitialClient = { ...this.#innertube.session.context.client };
       this.#innertubeTVClient = {
         ...this.#innertube.session.context.client,
