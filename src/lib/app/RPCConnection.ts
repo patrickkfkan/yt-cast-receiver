@@ -5,7 +5,7 @@ import AbortController from 'abort-controller';
 import { Readable } from 'stream';
 import Message from './Message.js';
 import BindParams from './BindParams.js';
-import { AbortError, BadResponseError, ConnectionError } from '../utils/Errors.js';
+import { AbortError, BadResponseError, ConnectionError, sanitizeError, sanitizeUrl } from '../utils/Errors.js';
 import Logger from '../utils/Logger.js';
 import { URLS } from '../Constants.js';
 
@@ -46,7 +46,7 @@ export default class RPCConnection extends EventEmitter {
   async #doConnect(isReconnect = false, retry = 0): Promise<void> {
     this.#status = isReconnect ? 'reconnecting' : 'connecting';
     const url = `${URLS.BIND}?${this.#bindParams.toQueryString('rpc')}`;
-    this.#logger.debug(`[yt-cast-receiver] Connecting to RPC URL: ${url}`);
+    this.#logger.debug(`[yt-cast-receiver] Connecting to RPC URL: ${sanitizeUrl(url)}`);
 
     this.#abortController = new AbortController();
     let response;
@@ -60,7 +60,7 @@ export default class RPCConnection extends EventEmitter {
         throw new AbortError('RPC connection request aborted', url);
       }
 
-      this.#logger.error('[yt-cast-receiver] RPC connection error:', error);
+      this.#logger.error('[yt-cast-receiver] RPC connection error:', sanitizeError(error));
       retry++;
       if (retry <= MAX_RETRIES) {
         this.#logger.error(`[yt-cast-receiver] Retrying ${retry} / ${MAX_RETRIES}`);
