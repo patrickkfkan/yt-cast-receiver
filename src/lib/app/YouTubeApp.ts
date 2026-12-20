@@ -158,7 +158,7 @@ export default class YouTubeApp extends EventEmitter implements dial.App {
     }
     catch (error) {
       this.#player.removeListener('state', this.#playerStateListener);
-      clientKeys.forEach(async (key) => {
+      await Promise.all(clientKeys.map(async (key) => {
         const session = this.#sessions[key];
         session.removeAllListeners();
         try {
@@ -167,7 +167,7 @@ export default class YouTubeApp extends EventEmitter implements dial.App {
         catch (err) {
           // Do nothing
         }
-      });
+      }));
 
       this.state = STATUSES.STOPPED;
       throw new AppError('Failed to start YouTubeApp', error);

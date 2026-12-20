@@ -19,7 +19,7 @@ export default class DefaultDataStore extends DataStore {
       await this.#storage.set(key, value);
     }
     catch (error) {
-      this.logger.error(`[yt-cast-receiver] Failed to set value for key '${key}' in data store:`, error, 'Value:', value);
+      this.logger.error(`[yt-cast-receiver] Failed to set value for key '${key}' in data store:`, error);
     }
   }
 

@@ -2,7 +2,7 @@ import EventEmitter from 'events';
 import fetch from 'node-fetch';
 import BindParams from './BindParams.js';
 import { Screen } from './Session.js';
-import { ConnectionError, DataError } from '../utils/Errors.js';
+import { BadResponseError, ConnectionError, DataError } from '../utils/Errors.js';
 import { STATUSES, URLS } from '../Constants.js';
 
 const REFRESH_INTERVAL = 300000; // 5 minutes
@@ -101,7 +101,12 @@ export default class PairingCodeRequestService extends EventEmitter {
       'lounge_token': this.#bindParams.loungeIdToken,
       'screen_id': this.#screen.id,
       'screen_name': this.#screen.name,
-      'device_id': this.#bindParams.id
+      'device_id': this.#bindParams.id,
+      ...(this.#screen.secret ? {
+        screenIdSecret: this.#screen.secret,
+        screenId: this.#screen.id,
+        enforce_screen_id_secret_validation: 'true'
+      } : {})
     });
 
     const url = URLS.GET_PAIRING_CODE;
@@ -118,17 +123,33 @@ export default class PairingCodeRequestService extends EventEmitter {
       error = new ConnectionError('Connection error in fetching pairing code', url, err);
       response = null;
     }
+    if (this.#status !== STATUSES.RUNNING) {
+      return;
+    }
     if (response) {
-      try {
-        const code = await response.text();
-        this.emit('response', code);
-        this.#startRefreshTimer();
+      if (!response.ok) {
+        error = new BadResponseError('Bad response received while fetching pairing code', url, response);
       }
-      catch (err) {
-        error = new DataError('Pairing code data error', err);
+      else {
+        try {
+          const code = (await response.text()).trim();
+          if (this.#status !== STATUSES.RUNNING) {
+            return;
+          }
+          if (!code) {
+            throw Error('Empty pairing code response');
+          }
+          this.emit('response', code);
+          if (this.#status === STATUSES.RUNNING) {
+            this.#startRefreshTimer();
+          }
+        }
+        catch (err) {
+          error = new DataError('Pairing code data error', err);
+        }
       }
     }
-    if (error) {
+    if (error && this.#status === STATUSES.RUNNING) {
       this.stop();
       this.emit('error', error);
     }
