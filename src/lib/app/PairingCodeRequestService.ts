@@ -136,8 +136,8 @@ export default class PairingCodeRequestService extends EventEmitter {
           if (this.#status !== STATUSES.RUNNING) {
             return;
           }
-          if (!(/^\d[\d\s-]*\d$/).test(code)) {
-            throw Error('Invalid pairing code format');
+          if (!code) {
+            throw Error('Empty pairing code response');
           }
           this.emit('response', code);
           if (this.#status === STATUSES.RUNNING) {

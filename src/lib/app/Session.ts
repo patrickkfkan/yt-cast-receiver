@@ -1,4 +1,5 @@
 import EventEmitter from 'events';
+import AbortController from 'abort-controller';
 import fetch from 'node-fetch';
 import { v4 as uuidv4 } from 'uuid';
 import AsyncTaskQueue, { Task } from '../utils/AsyncTaskQueue.js';
@@ -152,6 +153,8 @@ export default class Session extends EventEmitter {
 
     if (!isRefreshing) {
       this.#status = STATUSES.STARTING;
+      this.#taskQueue.setAutoStart(true);
+      this.#taskQueue.start();
     }
 
     // Use stored MDX context if session is not refreshing or restarting (screenId: undefined).
@@ -170,15 +173,15 @@ export default class Session extends EventEmitter {
       }
       // A screen Id stored without a valid secret (by an earlier version) is not used;
       // A fresh one, with a secret, is generated instead.
-      const hasValidStoredScreenId = typeof storedMdxContext?.screenId === 'string' && storedMdxContext.screenId.trim().length > 0;
-      const hasValidStoredSecret = typeof storedMdxContext?.screenIdSecret === 'string' && storedMdxContext.screenIdSecret.trim().length > 0;
-      if (hasValidStoredScreenId && hasValidStoredSecret) {
-        this.#setScreenId(storedMdxContext.screenId as string, storedMdxContext.screenIdSecret as string);
+      const storedScreenId = typeof storedMdxContext?.screenId === 'string' ? storedMdxContext.screenId.trim() : '';
+      const storedSecret = typeof storedMdxContext?.screenIdSecret === 'string' ? storedMdxContext.screenIdSecret.trim() : '';
+      if (storedScreenId && storedSecret) {
+        this.#setScreenId(storedScreenId, storedSecret);
         isScreenIdFromDataStore = true;
       }
     }
 
-    if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
+    if (this.#isStale(epoch)) {
       return;
     }
 
@@ -188,11 +191,17 @@ export default class Session extends EventEmitter {
     // 3. With `Screen` and `LoungeToken`, obtain session-specific params.
     // 4. Finally, with all the above info, create `RPCConnection` to receive remote messages.
 
-    const establishBind = async (): Promise<LoungeToken> => {
+    const establishBind = async (): Promise<LoungeToken | null> => {
       const loungeToken = await this.#getLoungeToken();
+      if (this.#isStale(epoch)) {
+        return null;
+      }
       this.#bindParams.updateWithLoungeToken(loungeToken);
 
       const initSessionMessages = await this.#getInitSessionMessages();
+      if (this.#isStale(epoch)) {
+        return null;
+      }
       for (const cmd of initSessionMessages) {
         if (cmd.name === 'c' || cmd.name === 'S') {
           this.#bindParams.updateWithMessage(cmd);
@@ -214,12 +223,20 @@ export default class Session extends EventEmitter {
       return loungeToken;
     };
 
+    const isRejectedCredential = (err: unknown): boolean =>
+      (err instanceof BadResponseError && [ 400, 401, 403 ].includes(err.info?.response?.status)) ||
+      err instanceof IncompleteAPIDataError ||
+      (err instanceof DataError && err.cause?.message === 'Missing lounge token in response');
+
     let error;
     let loungeToken: LoungeToken | null = null;
     try {
       this.#ofs = 0;
       if (!this.#screen.id) {
         const { screenId, screenIdSecret } = await this.#generateScreenId();
+        if (this.#isStale(epoch)) {
+          return;
+        }
         this.#setScreenId(screenId, screenIdSecret);
       }
 
@@ -227,16 +244,21 @@ export default class Session extends EventEmitter {
         loungeToken = await establishBind();
       }
       catch (err) {
-        if (!isScreenIdFromDataStore) {
+        if (this.#isStale(epoch)) {
+          return;
+        }
+        if (!isScreenIdFromDataStore || !isRejectedCredential(err)) {
           throw err;
         }
-        // Maybe error was caused by a stale screenId or screenIdSecret from DataStore.
-        // Generate a fresh pair and retry once.
-        this.#logger.error(`[yt-cast-receiver] (${this.#client.name}) Failed to initialize session with stored MDX context (${this.#screen.id}):`,
+        // Stored screenId/screenIdSecret was explicitly rejected; generate a fresh pair once.
+        this.#logger.error(`[yt-cast-receiver] (${this.#client.name}) Stored MDX context (${this.#screen.id}) rejected:`,
           err, 'Going to generate fresh screen Id and try again...');
         isScreenIdFromDataStore = false;
         this.#bindParams.reset();
         const { screenId, screenIdSecret } = await this.#generateScreenId();
+        if (this.#isStale(epoch)) {
+          return;
+        }
         this.#setScreenId(screenId, screenIdSecret);
         loungeToken = await establishBind();
       }
@@ -245,20 +267,21 @@ export default class Session extends EventEmitter {
       error = new SessionError(`(${this.#client.name}) Failed to establish session`, err);
     }
 
-    if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
+    if (this.#isStale(epoch)) {
       return;
     }
 
     if (!error) {
 
-      this.#rpcConnection = new RPCConnection({
+      const rpc = new RPCConnection({
         bindParams: this.#bindParams,
         logger: this.#logger
       });
+      this.#rpcConnection = rpc;
 
-      this.#rpcConnection.on('messages', this.#handleMessage.bind(this));
-      this.#rpcConnection.on('terminate', (termError) => {
-        if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
+      rpc.on('messages', this.#handleMessage.bind(this));
+      rpc.on('terminate', (termError) => {
+        if (this.#isStale(epoch)) {
           return;
         }
         this.#logger.error(`[yt-cast-receiver] (${this.#client.name}) RPC connection terminated due to error:`, termError);
@@ -268,11 +291,13 @@ export default class Session extends EventEmitter {
       });
 
       try {
-        await this.#rpcConnection.connect();
-        if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
-          this.#rpcConnection.removeAllListeners();
-          this.#rpcConnection.close();
-          this.#rpcConnection = null;
+        await rpc.connect();
+        if (this.#isStale(epoch)) {
+          rpc.removeAllListeners();
+          rpc.close();
+          if (this.#rpcConnection === rpc) {
+            this.#rpcConnection = null;
+          }
           return;
         }
         this.#logger.debug(`[yt-cast-receiver] (${this.#client.name}) Session established.`);
@@ -280,7 +305,7 @@ export default class Session extends EventEmitter {
         // Refresh `LoungeToken` upon its expiry
         this.#clearLoungeTokenRefreshTimer();
         this.#loungeTokenRefreshTimer = setTimeout(async () => {
-          if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
+          if (this.#isStale(epoch)) {
             return;
           }
           try {
@@ -301,7 +326,7 @@ export default class Session extends EventEmitter {
       }
     }
 
-    if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
+    if (this.#isStale(epoch)) {
       return;
     }
 
@@ -353,22 +378,38 @@ export default class Session extends EventEmitter {
       }
       this.#taskQueue.clear();
       this.#clearDeferredMessages();
-      let canSendDisconnect = wasRunning;
-      if (canSendDisconnect) {
+      let disconnectUrl: string | null = null;
+      if (wasRunning) {
         try {
-          this.#bindParams.toQueryString('sendMessage');
+          disconnectUrl = `${URLS.BIND}?${this.#bindParams.toQueryString('sendMessage')}`;
         }
         catch (err) {
-          canSendDisconnect = false;
+          disconnectUrl = null;
         }
       }
-      if (canSendDisconnect) {
+      if (disconnectUrl) {
+        const ac = new AbortController();
+        let timer: NodeJS.Timeout | null = null;
         try {
-          this.#taskQueue.start(); // In case stopped elsewhere (e.g. `#refreshLoungeToken()`)
-          await this.sendMessage(new Message.LoungeScreenDisconnected());
+          const timeout = new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              ac.abort();
+              resolve();
+            }, 1000);
+          });
+          await Promise.race([
+            fetch(disconnectUrl, {
+              method: 'POST',
+              body: new URLSearchParams(this.#getSendMessagePayload(new Message.LoungeScreenDisconnected())),
+              signal: ac.signal as any
+            }).then((res) => (res.body as any)?.resume?.(), () => undefined),
+            timeout
+          ]);
         }
-        catch (err) {
-          // Best-effort disconnect notification during teardown.
+        finally {
+          if (timer) {
+            clearTimeout(timer);
+          }
         }
       }
     }
@@ -423,7 +464,7 @@ export default class Session extends EventEmitter {
       }
     }
 
-    if (epoch !== this.#sessionEpoch || this.#isStoppedOrStopping()) {
+    if (this.#isStale(epoch)) {
       return;
     }
 
@@ -447,8 +488,8 @@ export default class Session extends EventEmitter {
     this.#status = STATUSES.RUNNING;
   }
 
-  #isStoppedOrStopping(): boolean {
-    return this.#status === STATUSES.STOPPING || this.#status === STATUSES.STOPPED;
+  #isStale(epoch: number): boolean {
+    return epoch !== this.#sessionEpoch || this.#status === STATUSES.STOPPING || this.#status === STATUSES.STOPPED;
   }
 
   #clearDeferredMessages() {
